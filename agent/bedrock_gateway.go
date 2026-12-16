@@ -113,6 +113,7 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 	// The legacy Bedrock invoke API rejects top-level automatic caching with a
 	// 400; the explicit breakpoint on the system prompt still applies.
 	delete(body, "cache_control")
+	delete(body, "fallbacks") // first-party API only
 	body["anthropic_version"] = json.RawMessage(`"bedrock-2023-05-31"`)
 	raw, err = json.Marshal(body)
 	if err != nil {

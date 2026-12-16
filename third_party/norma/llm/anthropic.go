@@ -32,8 +32,9 @@ type anthropicReq struct {
 	// on the last cacheable block and moves it forward as the conversation
 	// grows, so each turn reads the previous turns from cache. The explicit
 	// breakpoint on the static system prefix (buildAnthropicSystem) stays.
-	CacheControl map[string]any `json:"cache_control,omitempty"`
-	Stream       bool           `json:"stream"`
+	CacheControl map[string]any      `json:"cache_control,omitempty"`
+	Fallbacks    []anthropicFallback `json:"fallbacks,omitempty"`
+	Stream       bool                `json:"stream"`
 }
 
 // anthropicThinking is the "thinking":{"type":"enabled"|"disabled"} switch.
@@ -90,6 +91,9 @@ func (p *anthropicProvider) buildBody(req CompletionRequest, stream bool) ([]byt
 	if os.Getenv("ARTEX_ANTHROPIC_AUTO_CACHE") != "0" {
 		body.CacheControl = map[string]any{"type": "ephemeral"}
 	}
+	if m := p.refusalFallback(); m != "" {
+		body.Fallbacks = []anthropicFallback{{Model: m}}
+	}
 	return json.Marshal(body)
 }
 
@@ -127,6 +131,7 @@ func (p *anthropicProvider) Stream(ctx context.Context, req CompletionRequest) i
 			r.Header.Set("x-api-key", p.cfg.APIKey)
 			r.Header.Set("anthropic-version", p.cfg.APIVersion)
 			r.Header.Set("accept", "text/event-stream")
+			p.setRefusalFallbackBeta(r)
 		}, "anthropic")
 		if err != nil {
 			yield(StreamEvent{}, err)
@@ -134,9 +139,11 @@ func (p *anthropicProvider) Stream(ctx context.Context, req CompletionRequest) i
 		}
 		defer resp.Body.Close()
 		scan := newSSEScanner(resp.Body)
+		hold := toolHold{on: p.refusalFallback() != ""}
 		for {
 			_, data, serr := scan.next()
 			if serr == io.EOF {
+				hold.flush(yield)
 				return
 			}
 			if serr != nil {
@@ -151,10 +158,15 @@ func (p *anthropicProvider) Stream(ctx context.Context, req CompletionRequest) i
 				yield(StreamEvent{}, perr)
 				return
 			}
+			if from, to, switched := parseFallbackFrame(data); switched {
+				logRefusalFallback(from, to)
+				hold.discardTools()
+				continue
+			}
 			if !ok {
 				continue
 			}
-			if !yield(ev, nil) {
+			if !hold.push(ev, yield) {
 				return
 			}
 		}
@@ -174,6 +186,7 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 		r.Header.Set("x-api-key", p.cfg.APIKey)
 		r.Header.Set("anthropic-version", p.cfg.APIVersion)
 		r.Header.Set("accept", "application/json")
+		p.setRefusalFallbackBeta(r)
 	}, "anthropic")
 	if err != nil {
 		return Message{}, "", Usage{}, err
@@ -182,6 +195,9 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 	raw, err := readBody(resp.Body, maxResponseBytes)
 	if err != nil {
 		return Message{}, "", Usage{}, err
+	}
+	for _, b := range fallbackBlocks(raw) {
+		logRefusalFallback(b.From.Model, b.To.Model)
 	}
 	return parseAnthropicResponse(raw)
 }

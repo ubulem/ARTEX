@@ -36,6 +36,7 @@ COPY sandbox/ ./sandbox/
 COPY internal/managementnet/ ./internal/managementnet/
 COPY internal/clihelp/ ./internal/clihelp/
 COPY android/ ./android/
+COPY third_party/ third_party/
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 COPY cmd/artex-nmap/ ./cmd/artex-nmap/
 COPY cmd/artex-adb-relay/ ./cmd/artex-adb-relay/

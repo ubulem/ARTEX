@@ -30,12 +30,48 @@ RUN set -eux; \
     find /tmp/ffuf/x -type f -name ffuf -exec install -m 0755 {} /out/ffuf \; ; \
     [ -x /out/ffuf ] || { echo "ffuf not found in ${asset}" >&2; exit 1; }; \
     rm -rf /tmp/ffuf
+# ProjectDiscovery recon toolbox: nuclei + httpx + pinned templates.
+# Consumed by the nuclei-scan skill (templates at /opt/nuclei-templates,
+# NUCLEI_TEMPLATES_DIR set in the final stage). Release zips, arch-selected.
+ARG NUCLEI_VERSION=v3.11.1
+ARG HTTPX_VERSION=v1.13.1
+ARG NUCLEI_TEMPLATES_VERSION=v10.5.4
+RUN set -eux; \
+    apt-get update; apt-get install -y --no-install-recommends unzip; \
+    rm -rf /var/lib/apt/lists/*; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) PD_ARCH=amd64 ;; \
+      arm64) PD_ARCH=arm64 ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /out /tmp/pd; \
+    nuc="nuclei_${NUCLEI_VERSION#v}_linux_${PD_ARCH}.zip"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/projectdiscovery/nuclei/releases/download/${NUCLEI_VERSION}/${nuc}" -o "/tmp/pd/${nuc}"; \
+    unzip -o -q "/tmp/pd/${nuc}" nuclei -d /tmp/pd; \
+    install -m 0755 /tmp/pd/nuclei /out/nuclei; \
+    [ -x /out/nuclei ] || { echo "nuclei not found in ${nuc}" >&2; exit 1; }; \
+    htx="httpx_${HTTPX_VERSION#v}_linux_${PD_ARCH}.zip"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/projectdiscovery/httpx/releases/download/${HTTPX_VERSION}/${htx}" -o "/tmp/pd/${htx}"; \
+    unzip -o -q "/tmp/pd/${htx}" httpx -d /tmp/pd; \
+    install -m 0755 /tmp/pd/httpx /out/httpx; \
+    [ -x /out/httpx ] || { echo "httpx not found in ${htx}" >&2; exit 1; }; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/${NUCLEI_TEMPLATES_VERSION}.tar.gz" \
+      -o /tmp/pd/templates.tgz; \
+    mkdir -p /out/nuclei-templates; \
+    tar -xzf /tmp/pd/templates.tgz -C /tmp/pd; \
+    cp -a "/tmp/pd/nuclei-templates-${NUCLEI_TEMPLATES_VERSION#v}/." /out/nuclei-templates/; \
+    [ -f /out/nuclei-templates/TEMPLATES-STATS.json ] || [ -d /out/nuclei-templates/http ] || { echo "templates missing" >&2; exit 1; }; \
+    rm -rf /tmp/pd
 COPY go.mod go.sum ./
 COPY landlock/ ./landlock/
 COPY sandbox/ ./sandbox/
 COPY internal/managementnet/ ./internal/managementnet/
 COPY internal/clihelp/ ./internal/clihelp/
 COPY android/ ./android/
+COPY third_party/ third_party/
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 COPY cmd/artex-nmap/ ./cmd/artex-nmap/
 COPY cmd/artex-adb-relay/ ./cmd/artex-adb-relay/
@@ -145,6 +181,15 @@ RUN chmod 0755 /usr/local/bin/ffuf
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 
+# ProjectDiscovery recon toolbox (nuclei-scan skill). Templates are baked at
+# /opt/nuclei-templates and pinned; the skill always runs with -duc (no online
+# update) since the worker has no egress outside task scope.
+COPY --from=wrap-build /out/nuclei /usr/local/bin/nuclei
+COPY --from=wrap-build /out/httpx /usr/local/bin/httpx
+RUN chmod 0755 /usr/local/bin/nuclei /usr/local/bin/httpx
+COPY --from=wrap-build /out/nuclei-templates /opt/nuclei-templates
+RUN chmod -R a+rX /opt/nuclei-templates
+
 # Panel's default skill dir, so ${SKILL_DIR} paths resolve for Bash run here.
 COPY skills/ /app/skills/
 RUN chmod -R a+rX /app/skills
@@ -155,5 +200,6 @@ ENV HOME=/home/exec \
     LANG=C.UTF-8 \
     TERM=xterm \
     WORDLISTS_DIR=/opt/wordlists \
-    FFUF_WORDLISTS_DIR=/opt/wordlists
+    FFUF_WORDLISTS_DIR=/opt/wordlists \
+    NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates
 CMD ["sleep", "infinity"]
